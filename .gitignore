@@ -1,0 +1,13 @@
+# MSVC / Build artifacts (keep compiled ASI bundle in build/)
+build/*.obj
+build/*.lib
+build/*.exp
+build/*.pdb
+build/*.ilk
+
+# Visual Studio / IDE
+.vs/
+*.user
+*.suo
+*.log
+*.zip
