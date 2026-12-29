@@ -1,5 +1,5 @@
 // BurstFullAuto.cpp - External ViceHook ASI plugin for GTA VI (Xbox Series 1.0.2.1)
-// Converts burst-fire weapons (Hillinger Heathen, Deever Tech DSG)
+// Converts burst-fire weapons (Hillinger Heathen, Deever Tech DSG, Girardi ES18)
 // to Full-Auto with 2-mode Select-Fire (Full-Auto / 3-Round Burst)
 // cleanly in runtime memory without modifying original .rpf game files.
 
@@ -21,10 +21,13 @@ namespace {
 // WeaponSpec (_0xBC92474A) hashes verified against GTA VI 1.0.2.1 metadata & vicerpf catalog
 constexpr uint32_t kHashSpecHeathen = 0x1CDD313Eu;       // Hillinger Heathen (parent weapon_autorifle_bullpup)
 constexpr uint32_t kHashSpecDsg     = 0x3B209582u;       // Deever Tech DSG (parent weapon_smg_tactical)
+constexpr uint32_t kHashSpecEs18    = 0xB46F4EFEu;       // Girardi ES18 (parent weapon_pistol_military)
+constexpr uint32_t kHashSpecEs9     = 0x362C337Eu;       // Girardi ES9 (never modified)
 
 // WeaponControlGraphsTimings (_0x574EAA3E) hashes + ShotDelay key
 constexpr uint32_t kTimingsHeathen  = 0x073E7A20u;       // 0.0667s (~900 RPM, unique to Heathen)
 constexpr uint32_t kTimingsDsg      = 0x98F01100u;       // 0.0667s (~900 RPM, unique to DSG)
+constexpr uint32_t kTimingsPistol   = 0xFB1CB0ECu;       // 0.1600s (~375 RPM, shared across pistols!)
 constexpr uint32_t kTimingKeyShotDelay = 0x297A5E32u;
 
 // Verified CWeaponInfo / WeaponSpec runtime layout offsets
@@ -32,15 +35,18 @@ constexpr size_t kOffsetDataPtr        = 0x10;           // Pointer to PSO struc
 constexpr size_t kOffsetNameHash       = 0x20;           // uint32_t hash matched by item_def_by_hash
 constexpr size_t kOffsetParentInfoPtr  = 0x28;           // CWeaponInfo* parent in WeaponSpec
 constexpr size_t kOffsetDataBurstCount = 0x40;           // int32_t BurstCount (_0x89C3F85D) inside [obj+0x10]
+constexpr size_t kOffsetDataBurstDelay = 0x44;           // float _0xD7D53058 inside [obj+0x10] (throttles CWeapon+0x11AC!)
 constexpr size_t kOffsetFlagsByte0     = 0x74;           // WeaponFlags (_0x2772D9CA) byte 0 on WeaponSpec
 constexpr size_t kOffsetFlagsByte4     = 0x78;           // WeaponFlags (_0x2772D9CA) byte 4 on WeaponSpec
 constexpr size_t kOffsetFlagsByte5     = 0x79;           // WeaponFlags (_0x2772D9CA) byte 5 on WeaponSpec
 constexpr size_t kOffsetParentDataFlagsByte0 = 0x348;    // WeaponFlags (_0x2772D9CA) byte 0 inside [CWeaponInfo+0x10]
 
-constexpr uintptr_t kRvaWeaponFireBurst   = 0x010AA2F0u; // WeaponFireBurst_1410AA2F0 (Xbox 1.0.2.1)
-constexpr uintptr_t kRvaGetEffectiveBurst = 0x001EA7B0u; // GetEffectiveBurst_1401EA7B0 (Xbox 1.0.2.1)
-constexpr uintptr_t kRvaControlGraphCond  = 0x050AA210u; // Func_1450AA2F0 (Xbox 1.0.2.1)
-constexpr uintptr_t kRvaCWeaponPoolLookup = 0x050AA6C0u; // CWeaponPool_Lookup_1450AA6C0 (Xbox 1.0.2.1)
+constexpr uintptr_t kRvaWeaponFireBurst    = 0x010AA2F0u; // WeaponFireBurst_1410AA2F0 (Xbox 1.0.2.1)
+constexpr uintptr_t kRvaBuildShotEventFlags = 0x010AAC60u; // BuildShotEventFlags_1410AAC60 (Xbox 1.0.2.1)
+constexpr uintptr_t kRvaGetEffectiveBurst  = 0x001EA7B0u; // GetEffectiveBurst_1401EA7B0 (Xbox 1.0.2.1)
+constexpr uintptr_t kRvaControlGraphCond   = 0x050AA210u; // Func_1450AA2F0 (Xbox 1.0.2.1)
+constexpr uintptr_t kRvaCWeaponPoolLookup  = 0x050AA6C0u; // CWeaponPool_Lookup_1450AA6C0 (Xbox 1.0.2.1)
+constexpr uintptr_t kRvaCWeaponSetup       = 0x012E0F50u; // CWeaponSetup_1412E0F50 (Xbox 1.0.2.1)
 
 constexpr uint8_t kFlagBitAutomatic    = 0x02u;          // flag 1   (byte 0 bit 1 -> Full-Auto)
 constexpr uint8_t kFlagBitSemiAuto     = 0x04u;          // flag 0x22 (byte 4 bit 2 -> Semi-Auto / Single)
@@ -76,7 +82,8 @@ enum NotifyStyle : int {
 enum WeaponIndex : int {
     WEP_HEATHEN  = 0,
     WEP_DSG      = 1,
-    kWeaponCount = 2
+    WEP_ES18     = 2,
+    kWeaponCount = 3
 };
 
 struct WeaponConfig {
@@ -125,21 +132,37 @@ constexpr WeaponConfig kWeaponConfigs[kWeaponCount] = {
         "DsgMode",
         "DsgRpmPreset",
         "DsgCustomShotDelaySec"
+    },
+    {
+        kHashSpecEs18,
+        kTimingsPistol,
+        true,
+        false,
+        false,
+        3u,
+        375,
+        "Girardi ES18",
+        "Girardi ES18",
+        "Machine Pistol",
+        "Es18Mode",
+        nullptr,
+        nullptr
     }
 };
 
 struct RpmPreset {
     const char* name;
     int rpmLabel;
-    float delaySec; // <= 0 uses stock 0.0667s (~900 RPM)
+    float delaySec; // <= 0 uses stock timing
 };
 
 constexpr RpmPreset kWeaponRpmPresets[] = {
-    { "900 RPM (Stock)", 900,  -1.0f   },
-    { "600 RPM",         600,  0.1000f },
-    { "750 RPM",         750,  0.0800f },
-    { "1000 RPM",        1000, 0.0600f },
-    { "1200 RPM",        1200, 0.0500f },
+    { "Stock ROF", 900,  -1.0f   },
+    { "600 RPM",   600,  0.1000f },
+    { "750 RPM",   750,  0.0800f },
+    { "900 RPM",   900,  0.0667f },
+    { "1000 RPM",  1000, 0.0600f },
+    { "1200 RPM",  1200, 0.0500f },
 };
 constexpr int kWeaponRpmPresetCount = static_cast<int>(sizeof(kWeaponRpmPresets) / sizeof(kWeaponRpmPresets[0]));
 
@@ -189,9 +212,11 @@ using FnTimingMapLookup        = void* (__fastcall*)(void* timingsObj, uint32_t 
 struct StructBlockState {
     void* objPtr = nullptr;
     uintptr_t burstAddr = 0;
+    uintptr_t burstDelayAddr = 0;
     uintptr_t flagsBaseAddr = 0;
     uint32_t hash20 = 0;
     uint32_t origBurst = 0;
+    float origBurstDelay = 0.0f;
     uint8_t origB0 = 0;
     uint8_t origB4 = 0;
     uint8_t origB5 = 0;
@@ -285,13 +310,24 @@ using FnWeaponFireBurst = void (__fastcall*)(void* weapon, void* fireCtx);
 using FnGetEffectiveBurst = uint32_t (__fastcall*)(uint32_t specBurst, void* parentInfo);
 using FnControlGraphCond = uint8_t (__fastcall*)(void* ctx, void* fromNode, void* toNode);
 using FnCWeaponPoolLookup = void* (__fastcall*)(uint32_t handle);
+using FnCWeaponSetup = void (__fastcall*)(void* cweapon);
+using FnBuildShotEventFlags = void (__fastcall*)(void* shotEvent, void* cweapon, void* weaponInfo);
+
 int g_fireBurstHookId = 0;
 int g_cgCondHookId = 0;
+int g_cwSetupHookId = 0;
+int g_buildFlagsHookId = 0;
+
 FnWeaponFireBurst g_origWeaponFireBurst = nullptr;
 FnGetEffectiveBurst g_fnGetEffectiveBurst = nullptr;
 FnControlGraphCond g_origControlGraphCond = nullptr;
 FnCWeaponPoolLookup g_fnCWeaponPoolLookup = nullptr;
+FnCWeaponSetup g_origCWeaponSetup = nullptr;
+FnBuildShotEventFlags g_origBuildShotEventFlags = nullptr;
+
 bool g_loggedFireShot[kWeaponCount]{};
+bool g_loggedEs18Setup = false;
+volatile uint32_t g_hookTailGuard = 0;
 
 void logf(const char* fmt, ...) {
     char buf[512];
@@ -412,15 +448,18 @@ void loadIni() {
         g_weapons[i].mode = clampFireMode(
             static_cast<int>(GetPrivateProfileIntW(L"BurstFullAuto", keyW, MODE_FULL_AUTO, g_iniPath)));
 
-        wchar_t rpmKeyW[64] = {};
-        std::swprintf(rpmKeyW, 64, L"%hs", kWeaponConfigs[i].iniRpmPresetKey);
-        int preset = static_cast<int>(GetPrivateProfileIntW(L"BurstFullAuto", rpmKeyW, 0, g_iniPath));
-        if (preset < 0 || preset >= kWeaponRpmPresetCount) preset = 0;
-        g_weapons[i].rpmPreset = preset;
-
-        wchar_t delayKeyW[64] = {};
-        std::swprintf(delayKeyW, 64, L"%hs", kWeaponConfigs[i].iniDelayKey);
-        g_weapons[i].customDelaySec = readIniFloat(delayKeyW, 0.0f);
+        if (kWeaponConfigs[i].iniRpmPresetKey) {
+            wchar_t rpmKeyW[64] = {};
+            std::swprintf(rpmKeyW, 64, L"%hs", kWeaponConfigs[i].iniRpmPresetKey);
+            int preset = static_cast<int>(GetPrivateProfileIntW(L"BurstFullAuto", rpmKeyW, 0, g_iniPath));
+            if (preset < 0 || preset >= kWeaponRpmPresetCount) preset = 0;
+            g_weapons[i].rpmPreset = preset;
+        }
+        if (kWeaponConfigs[i].iniDelayKey) {
+            wchar_t delayKeyW[64] = {};
+            std::swprintf(delayKeyW, 64, L"%hs", kWeaponConfigs[i].iniDelayKey);
+            g_weapons[i].customDelaySec = readIniFloat(delayKeyW, 0.0f);
+        }
     }
 
     int cycle = static_cast<int>(GetPrivateProfileIntW(L"BurstFullAuto", L"ModeCycle", CYCLE_3_MODES, g_iniPath));
@@ -462,9 +501,11 @@ void saveIni() {
         std::swprintf(keyW, 64, L"%hs", kWeaponConfigs[i].iniModeKey);
         writeIniInt(keyW, g_weapons[i].mode);
 
-        wchar_t rpmKeyW[64] = {};
-        std::swprintf(rpmKeyW, 64, L"%hs", kWeaponConfigs[i].iniRpmPresetKey);
-        writeIniInt(rpmKeyW, g_weapons[i].rpmPreset);
+        if (kWeaponConfigs[i].iniRpmPresetKey) {
+            wchar_t rpmKeyW[64] = {};
+            std::swprintf(rpmKeyW, 64, L"%hs", kWeaponConfigs[i].iniRpmPresetKey);
+            writeIniInt(rpmKeyW, g_weapons[i].rpmPreset);
+        }
     }
     writeIniInt(L"ModeCycle", g_cycleStyle);
     writeIniInt(L"Notify", g_notify ? 1 : 0);
@@ -591,16 +632,21 @@ bool readStructBlock(void* objPtr, bool vanillaAuto, StructBlockState& out, bool
     }
 
     uint32_t burst = 0;
+    float burstDelay = 0.0f;
     const uintptr_t burstAddr = dataPtr + kOffsetDataBurstCount;
-    if (!memRead(reinterpret_cast<const void*>(burstAddr), &burst, sizeof(burst)) || burst > 20u) {
+    const uintptr_t burstDelayAddr = dataPtr + kOffsetDataBurstDelay;
+    if (!memRead(reinterpret_cast<const void*>(burstAddr), &burst, sizeof(burst)) || burst > 20u ||
+        !memRead(reinterpret_cast<const void*>(burstDelayAddr), &burstDelay, sizeof(burstDelay))) {
         return false;
     }
 
     out.objPtr        = objPtr;
     out.burstAddr     = burstAddr;
+    out.burstDelayAddr = burstDelayAddr;
     out.flagsBaseAddr = flagsBase;
     out.hash20    = h20;
     out.origBurst = burst;
+    out.origBurstDelay = (std::isfinite(burstDelay) && burstDelay >= 0.0f && burstDelay <= 5.0f) ? burstDelay : 0.0f;
     if (vanillaAuto) {
         out.origB0 = static_cast<uint8_t>(b0 | kFlagBitAutomatic);
         out.origB4 = static_cast<uint8_t>(b4 & ~kFlagBitSemiAuto);
@@ -641,7 +687,7 @@ void discoverWeapon(int idx) {
 
     st.spec = specBlock;
 
-    if (cfg.parentIsUnique) {
+    if (cfg.parentIsUnique || idx == WEP_ES18) {
         uintptr_t parentPtr = 0;
         if (memRead(reinterpret_cast<const uint8_t*>(obj) + kOffsetParentInfoPtr, &parentPtr, sizeof(parentPtr)) &&
             parentPtr >= 0x10000) {
@@ -670,6 +716,7 @@ void discoverWeapon(int idx) {
 void resolveWeaponTiming(int idx) {
     WeaponRuntimeState& st = g_weapons[idx];
     const WeaponConfig& cfg = kWeaponConfigs[idx];
+    if (cfg.timingsShared || cfg.timingsHash == 0u) return;
     if (!g_fnGetTimings || !g_fnTimingMapLookup) return;
 
     void* timingsObj = g_fnGetTimings(cfg.timingsHash);
@@ -748,6 +795,15 @@ bool applyStructBlockMode(const WeaponConfig& cfg, const WeaponRuntimeState& st,
     }
 
     if (curBurst == wantBurst && curB0 == wantB0 && curB4 == wantB4 && curB5 == wantB5) {
+        // Still keep [SpecData+0x44] (_0xD7D53058) synced for ES18 Spec
+        if (!cfg.parentIsUnique && isSpecBlock && block.burstDelayAddr) {
+            float wantDelay = (mode == MODE_FULL_AUTO) ? 0.0f : block.origBurstDelay;
+            float curDelay = 0.0f;
+            if (memRead(reinterpret_cast<const void*>(block.burstDelayAddr), &curDelay, sizeof(curDelay)) &&
+                std::fabs(curDelay - wantDelay) >= 0.0001f) {
+                memWrite(reinterpret_cast<void*>(block.burstDelayAddr), &wantDelay, sizeof(wantDelay));
+            }
+        }
         return true;
     }
 
@@ -755,6 +811,10 @@ bool applyStructBlockMode(const WeaponConfig& cfg, const WeaponRuntimeState& st,
     BOOL ok0     = (curB0 == wantB0)       ? TRUE : memWrite(pFlags + 0, &wantB0, 1);
     BOOL ok4     = (curB4 == wantB4)       ? TRUE : memWrite(pFlags + 4, &wantB4, 1);
     BOOL ok5     = (curB5 == wantB5)       ? TRUE : memWrite(pFlags + 5, &wantB5, 1);
+    if (!cfg.parentIsUnique && isSpecBlock && block.burstDelayAddr) {
+        float wantDelay = (mode == MODE_FULL_AUTO) ? 0.0f : block.origBurstDelay;
+        memWrite(reinterpret_cast<void*>(block.burstDelayAddr), &wantDelay, sizeof(wantDelay));
+    }
 
     if (!okBurst || !ok0 || !ok4 || !ok5) {
         if (logAction) {
@@ -772,7 +832,7 @@ bool applyStructBlockMode(const WeaponConfig& cfg, const WeaponRuntimeState& st,
     return true;
 }
 
-bool applyWeaponMode(int idx, int /*heldIdx*/, bool logAction) {
+bool applyWeaponMode(int idx, int heldIdx, bool logAction) {
     WeaponRuntimeState& st = g_weapons[idx];
     const WeaponConfig& cfg = kWeaponConfigs[idx];
     const bool wasResolved = st.resolved;
@@ -783,6 +843,9 @@ bool applyWeaponMode(int idx, int /*heldIdx*/, bool logAction) {
     bool ok = applyStructBlockMode(cfg, st, st.spec, true, st.mode, effectiveLog, "Spec");
     if (cfg.parentIsUnique && st.parent.valid) {
         ok = applyStructBlockMode(cfg, st, st.parent, false, st.mode, effectiveLog, "ParentInfo") && ok;
+    } else if (idx == WEP_ES18 && st.parent.valid) {
+        const int parentMode = (heldIdx == WEP_ES18 && st.mode == MODE_FULL_AUTO) ? MODE_FULL_AUTO : MODE_BURST;
+        ok = applyStructBlockMode(cfg, st, st.parent, false, parentMode, false, "SharedParent") && ok;
     }
     return ok;
 }
@@ -807,6 +870,9 @@ float desiredWeaponDelaySec(int idx) {
 int displayWeaponRpm(int idx) {
     const WeaponRuntimeState& st = g_weapons[idx];
     const WeaponConfig& cfg = kWeaponConfigs[idx];
+    if (cfg.timingsShared || cfg.timingsHash == 0u) {
+        return 0;
+    }
     if (st.customDelaySec >= 0.01f && st.customDelaySec <= 5.0f) {
         return static_cast<int>(60.0f / st.customDelaySec + 0.5f);
     }
@@ -819,9 +885,13 @@ int displayWeaponRpm(int idx) {
     return cfg.defaultStockRpm;
 }
 
-void applyWeaponTiming(int idx, int heldIdx, bool logAction) {
+void applyWeaponTiming(int idx, int /*heldIdx*/, bool logAction) {
     WeaponRuntimeState& st = g_weapons[idx];
     const WeaponConfig& cfg = kWeaponConfigs[idx];
+    if (cfg.timingsShared || cfg.timingsHash == 0u) {
+        // ES18 shares 0xFB1CB0EC with other pistols and runs its native Full-Auto pistol cadence.
+        return;
+    }
 
     const bool hasCustomDelay = (st.customDelaySec >= 0.01f && st.customDelaySec <= 5.0f) || (st.rpmPreset > 0);
     if (!st.timing.valid && !hasCustomDelay) {
@@ -838,12 +908,7 @@ void applyWeaponTiming(int idx, int heldIdx, bool logAction) {
         return;
     }
 
-    // Shared timings (Girardi ES18 0xFB1CB0EC): ONLY override while player actively holds ES18 in Full-Auto!
     float wantDelay = desiredWeaponDelaySec(idx);
-    if (cfg.timingsShared && heldIdx != idx) {
-        wantDelay = st.timing.origDelaySec;
-    }
-
     if (std::fabs(curDelay - wantDelay) < 0.0001f) {
         return;
     }
@@ -873,7 +938,7 @@ void applyAll(int heldIdx, bool logAction) {
     if (anyOkCount == kWeaponCount && !g_notifiedActive) {
         g_notifiedActive = true;
         if (g_notify && anyFullAuto) {
-            showNotification("Burst Full-Auto: Active (Heathen & DSG)");
+            showNotification("Burst Full-Auto: Active (Heathen, DSG & ES18)");
         }
     }
 }
@@ -974,8 +1039,13 @@ void formatFireModeText(int weaponIdx, int mode, char* toastOut, size_t toastCap
     if (mode == MODE_FULL_AUTO) {
         if (weaponIdx >= 0 && weaponIdx < kWeaponCount) {
             const int rpm = displayWeaponRpm(weaponIdx);
-            std::snprintf(toastOut, toastCap, "%s: FULL-AUTO (%d RPM)", name, rpm);
-            std::snprintf(bannerOut, bannerCap, "%s  |  FULL-AUTO (%d RPM)", shortName, rpm);
+            if (rpm > 0) {
+                std::snprintf(toastOut, toastCap, "%s: FULL-AUTO (%d RPM)", name, rpm);
+                std::snprintf(bannerOut, bannerCap, "%s  |  FULL-AUTO (%d RPM)", shortName, rpm);
+            } else {
+                std::snprintf(toastOut, toastCap, "%s: FULL-AUTO", name);
+                std::snprintf(bannerOut, bannerCap, "%s  |  FULL-AUTO", shortName);
+            }
         } else {
             std::snprintf(toastOut, toastCap, "%s: FULL-AUTO", name);
             std::snprintf(bannerOut, bannerCap, "%s  |  FULL-AUTO", shortName);
@@ -1245,12 +1315,18 @@ void onChoiceWeaponMode(int /*page*/, int /*item*/, int value, void* ctx) {
     const Ped me = PLAYER::PLAYER_PED_ID();
     const int heldIdx = getHeldTargetWeaponIndex(me);
     applyAll(heldIdx, true);
+    if (idx == WEP_ES18) {
+        g_loggedFireShot[WEP_ES18] = false;
+    }
     notifyFireModeChanged(idx, g_weapons[idx].mode, "ViceMenu");
 }
 
 void onChoiceWeaponRpm(int /*page*/, int /*item*/, int value, void* ctx) {
     const int idx = static_cast<int>(reinterpret_cast<intptr_t>(ctx));
-    if (idx < 0 || idx >= kWeaponCount || value < 0 || value >= kWeaponRpmPresetCount) return;
+    if (idx < 0 || idx >= kWeaponCount || kWeaponConfigs[idx].timingsShared ||
+        value < 0 || value >= kWeaponRpmPresetCount) {
+        return;
+    }
 
     g_weapons[idx].rpmPreset = value;
     g_weapons[idx].customDelaySec = 0.0f;
@@ -1356,7 +1432,8 @@ void setupMenu() {
     const char* modeOptions = "Full-Auto\n3-Round Burst";
     const char* labels[kWeaponCount] = {
         "Hillinger Heathen (AR)",
-        "Deever Tech DSG (SMG)"
+        "Deever Tech DSG (SMG)",
+        "Girardi ES18 (Pistol)"
     };
     for (int i = 0; i < kWeaponCount; ++i) {
         VhMenuItem item{};
@@ -1370,12 +1447,14 @@ void setupMenu() {
         g_weapons[i].menuItem = menuItemAdd(g_menuPage, &item);
     }
 
-    const char* rpmOptions = "900 RPM (Stock)\n600 RPM\n750 RPM\n1000 RPM\n1200 RPM";
+    const char* rpmOptions = "Stock ROF\n600 RPM\n750 RPM\n900 RPM\n1000 RPM\n1200 RPM";
     const char* rpmLabels[kWeaponCount] = {
         "Heathen Full-Auto ROF",
-        "DSG Full-Auto ROF"
+        "DSG Full-Auto ROF",
+        nullptr
     };
     for (int i = 0; i < kWeaponCount; ++i) {
+        if (kWeaponConfigs[i].timingsShared || !rpmLabels[i]) continue;
         VhMenuItem rpmItem{};
         rpmItem.size = sizeof(VhMenuItem);
         rpmItem.kind = VH_ITEM_CHOICE;
@@ -1443,6 +1522,10 @@ void setupMenu() {
     menuItemAdd(g_menuPage, &infoCtrl);
 }
 
+void preventLogfTailCall() {
+    g_hookTailGuard = g_hookTailGuard + 1u;
+}
+
 void __fastcall hookWeaponFireBurst(void* weapon, void* fireCtx) {
     if (weapon) {
         void* liveSpec = nullptr;
@@ -1461,7 +1544,7 @@ void __fastcall hookWeaponFireBurst(void* weapon, void* fireCtx) {
                         applyStructBlockMode(cfg, st, liveBlock, true, st.mode, false, "live-spec");
                     }
                 }
-                if (st.mode == MODE_FULL_AUTO) {
+                if (st.mode == MODE_FULL_AUTO || idx == WEP_ES18) {
                     uint32_t zero = 0u;
                     memWrite(reinterpret_cast<uint8_t*>(weapon) + 0x73C, &zero, sizeof(zero));
                 }
@@ -1469,26 +1552,27 @@ void __fastcall hookWeaponFireBurst(void* weapon, void* fireCtx) {
                     g_loggedFireShot[idx] = true;
                     uintptr_t dataPtr = 0;
                     void* parentPtr = nullptr;
-                    uint32_t specBurst = 0, effBurst = 0, c738 = 0, c73C = 0, c11C8 = 0;
+                    uint32_t specBurst = 0, effBurst = 0, c11C8 = 0;
+                    float spec44 = 0.0f, c11AC = 0.0f, c11A8 = 0.0f;
                     uint8_t b74 = 0, b78 = 0, b79 = 0;
                     const auto* sp = reinterpret_cast<const uint8_t*>(liveSpec);
                     memRead(sp + kOffsetDataPtr, &dataPtr, sizeof(dataPtr));
                     memRead(sp + kOffsetParentInfoPtr, &parentPtr, sizeof(parentPtr));
                     if (dataPtr >= 0x10000) {
                         memRead(reinterpret_cast<const void*>(dataPtr + kOffsetDataBurstCount), &specBurst, sizeof(specBurst));
+                        memRead(reinterpret_cast<const void*>(dataPtr + kOffsetDataBurstDelay), &spec44, sizeof(spec44));
                     }
                     memRead(sp + kOffsetFlagsByte0, &b74, 1);
                     memRead(sp + kOffsetFlagsByte4, &b78, 1);
                     memRead(sp + kOffsetFlagsByte5, &b79, 1);
-                    memRead(reinterpret_cast<const uint8_t*>(weapon) + 0x738, &c738, 4);
-                    memRead(reinterpret_cast<const uint8_t*>(weapon) + 0x73C, &c73C, 4);
                     memRead(reinterpret_cast<const uint8_t*>(weapon) + 0x11C8, &c11C8, 4);
+                    memRead(reinterpret_cast<const uint8_t*>(weapon) + 0x11AC, &c11AC, 4);
+                    memRead(reinterpret_cast<const uint8_t*>(weapon) + 0x11A8, &c11A8, 4);
                     if (g_fnGetEffectiveBurst) {
                         effBurst = g_fnGetEffectiveBurst(specBurst, parentPtr);
                     }
-                    logf("[BurstFullAuto] FireShot %s: cweapon=%p liveSpec=%p (dictSpec=%p same=%d) specBurst=%u effBurst=%u b74=0x%02X b78=0x%02X b79=0x%02X c738=%u c73C=%u c11C8=0x%08X",
-                         cfg.name, weapon, liveSpec, st.spec.objPtr, (liveSpec == st.spec.objPtr) ? 1 : 0,
-                         specBurst, effBurst, b74, b78, b79, c738, c73C, c11C8);
+                    logf("[BurstFullAuto] FireShot %s: cweapon=%p specBurst=%u effBurst=%u spec44=%.3f flags=(%02X/%02X/%02X) c11AC=%.4f c11A8=%.3f c11C8=0x%08X",
+                         cfg.name, weapon, specBurst, effBurst, spec44, b74, b78, b79, c11AC, c11A8, c11C8);
                 }
             }
         }
@@ -1496,6 +1580,7 @@ void __fastcall hookWeaponFireBurst(void* weapon, void* fireCtx) {
     if (g_origWeaponFireBurst) {
         g_origWeaponFireBurst(weapon, fireCtx);
     }
+    preventLogfTailCall();
 }
 
 uint8_t __fastcall hookControlGraphCond(void* ctx, void* fromNode, void* toNode) {
@@ -1527,6 +1612,69 @@ uint8_t __fastcall hookControlGraphCond(void* ctx, void* fromNode, void* toNode)
         }
     }
     return g_origControlGraphCond ? g_origControlGraphCond(ctx, fromNode, toNode) : 0;
+}
+
+void __fastcall hookCWeaponSetup(void* cweapon) {
+    int setupIdx = -1;
+    uint32_t specHash = 0;
+    if (cweapon) {
+        void* spec = nullptr;
+        if (memRead(reinterpret_cast<const uint8_t*>(cweapon) + 0x28, &spec, sizeof(spec)) && spec &&
+            memRead(reinterpret_cast<const uint8_t*>(spec) + kOffsetNameHash, &specHash, sizeof(specHash))) {
+            if (specHash == kHashSpecEs18) {
+                setupIdx = WEP_ES18;
+                applyWeaponMode(WEP_ES18, WEP_ES18, false);
+            } else if (specHash == kHashSpecEs9) {
+                applyWeaponMode(WEP_ES18, -1, false);
+            }
+        }
+    }
+    if (g_origCWeaponSetup) {
+        g_origCWeaponSetup(cweapon);
+    }
+    if (setupIdx == WEP_ES18 && cweapon && !g_loggedEs18Setup) {
+        g_loggedEs18Setup = true;
+        float c11AC = 0.0f, c11A8 = 0.0f;
+        uint32_t c11C8 = 0;
+        void* cg780 = nullptr;
+        memRead(reinterpret_cast<const uint8_t*>(cweapon) + 0x11AC, &c11AC, 4);
+        memRead(reinterpret_cast<const uint8_t*>(cweapon) + 0x11A8, &c11A8, 4);
+        memRead(reinterpret_cast<const uint8_t*>(cweapon) + 0x11C8, &c11C8, 4);
+        memRead(reinterpret_cast<const uint8_t*>(cweapon) + 0x780, &cg780, sizeof(cg780));
+        logf("[BurstFullAuto] CWeaponSetup ES18: cweapon=%p cg780=%p c11AC=%.4f c11A8=%.3f c11C8=0x%08X",
+             cweapon, cg780, c11AC, c11A8, c11C8);
+    }
+    preventLogfTailCall();
+}
+
+void __fastcall hookBuildShotEventFlags(void* shotEvent, void* cweapon, void* weaponInfo) {
+    if (g_origBuildShotEventFlags) {
+        g_origBuildShotEventFlags(shotEvent, cweapon, weaponInfo);
+    }
+    if (shotEvent && g_weapons[WEP_ES18].mode == MODE_FULL_AUTO) {
+        uint32_t specHash = 0;
+        void* liveSpec = nullptr;
+        if (cweapon &&
+            memRead(reinterpret_cast<const uint8_t*>(cweapon) + 0x28, &liveSpec, sizeof(liveSpec)) &&
+            liveSpec) {
+            memRead(reinterpret_cast<const uint8_t*>(liveSpec) + kOffsetNameHash, &specHash, sizeof(specHash));
+        } else if (weaponInfo) {
+            memRead(reinterpret_cast<const uint8_t*>(weaponInfo) + kOffsetNameHash, &specHash, sizeof(specHash));
+        }
+        if (specHash == kHashSpecEs18) {
+            // ES18's WeaponAudioSettings only populates +0x9C (ShotBurst SoundSet) and has -1 at +0x10.
+            // Set bit 15 (0x8000) + 0x14 and clear loop conflict bits (0x4020) so ResolveShotEventSoundRefs
+            // uses +0x9C (or suppressor SoundSets if attached) and routes cleanly through OneShot.
+            uint32_t flagsA0 = 0;
+            if (memRead(reinterpret_cast<const uint8_t*>(shotEvent) + 0xA0, &flagsA0, sizeof(flagsA0))) {
+                const uint32_t fixedFlags = (flagsA0 & ~0x4020u) | 0x8014u;
+                if (fixedFlags != flagsA0) {
+                    memWrite(reinterpret_cast<uint8_t*>(shotEvent) + 0xA0, &fixedFlags, sizeof(fixedFlags));
+                }
+            }
+        }
+    }
+    preventLogfTailCall();
 }
 
 void installFireBurstHook() {
@@ -1565,18 +1713,62 @@ void installFireBurstHook() {
     } else {
         logf("[BurstFullAuto] CGCond hook skipped (id=%d at %p)", cgId, base + kRvaControlGraphCond);
     }
+
+    static const uint8_t kExpectedSetupPrologue[12] = {
+        0x56, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x89, 0xCE, 0x48, 0x8B, 0x49, 0x28
+    };
+    void* origSetup = nullptr;
+    const int setupId = hookInstall(g_module, base + kRvaCWeaponSetup,
+                                    reinterpret_cast<void*>(&hookCWeaponSetup), &origSetup,
+                                    kExpectedSetupPrologue, sizeof(kExpectedSetupPrologue));
+    if (setupId > 0 && origSetup) {
+        g_cwSetupHookId = setupId;
+        g_origCWeaponSetup = reinterpret_cast<FnCWeaponSetup>(origSetup);
+        logf("[BurstFullAuto] Installed CWeaponSetup hook id=%d at %p", setupId, base + kRvaCWeaponSetup);
+    } else {
+        logf("[BurstFullAuto] CWeaponSetup hook skipped (id=%d at %p)", setupId, base + kRvaCWeaponSetup);
+    }
+
+    static const uint8_t kExpectedBuildFlagsPrologue[16] = {
+        0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83,
+        0xEC, 0x50, 0x48, 0x89, 0xD7, 0x48, 0x89, 0xCE
+    };
+    void* origBuild = nullptr;
+    const int buildId = hookInstall(g_module, base + kRvaBuildShotEventFlags,
+                                    reinterpret_cast<void*>(&hookBuildShotEventFlags), &origBuild,
+                                    kExpectedBuildFlagsPrologue, sizeof(kExpectedBuildFlagsPrologue));
+    if (buildId > 0 && origBuild) {
+        g_buildFlagsHookId = buildId;
+        g_origBuildShotEventFlags = reinterpret_cast<FnBuildShotEventFlags>(origBuild);
+        logf("[BurstFullAuto] Installed BuildShotEventFlags hook id=%d at %p", buildId, base + kRvaBuildShotEventFlags);
+    } else {
+        logf("[BurstFullAuto] BuildShotEventFlags hook skipped (id=%d at %p)", buildId, base + kRvaBuildShotEventFlags);
+    }
 }
 
 void restoreBlock(const StructBlockState& block) {
     if (!block.valid || !block.objPtr || !block.burstAddr || !block.flagsBaseAddr) return;
     auto* pFlags = reinterpret_cast<uint8_t*>(block.flagsBaseAddr);
     memWrite(reinterpret_cast<void*>(block.burstAddr), &block.origBurst, sizeof(block.origBurst));
+    if (block.burstDelayAddr) {
+        memWrite(reinterpret_cast<void*>(block.burstDelayAddr), &block.origBurstDelay, sizeof(block.origBurstDelay));
+    }
     memWrite(pFlags + 0, &block.origB0, 1);
     memWrite(pFlags + 4, &block.origB4, 1);
     memWrite(pFlags + 5, &block.origB5, 1);
 }
 
 void onUnload() {
+    if (g_buildFlagsHookId > 0) {
+        hookRemove(g_buildFlagsHookId);
+        g_buildFlagsHookId = 0;
+        g_origBuildShotEventFlags = nullptr;
+    }
+    if (g_cwSetupHookId > 0) {
+        hookRemove(g_cwSetupHookId);
+        g_cwSetupHookId = 0;
+        g_origCWeaponSetup = nullptr;
+    }
     if (g_cgCondHookId > 0) {
         hookRemove(g_cgCondHookId);
         g_cgCondHookId = 0;
@@ -1617,8 +1809,8 @@ void scriptMain() {
     setupMenu();
     refreshInputClaim();
 
-    logf("[BurstFullAuto] Script started (Heathen=%d DSG=%d pcKey=%d notify=%d)",
-         g_weapons[WEP_HEATHEN].mode, g_weapons[WEP_DSG].mode,
+    logf("[BurstFullAuto] Script started (Heathen=%d DSG=%d ES18=%d pcKey=%d notify=%d)",
+         g_weapons[WEP_HEATHEN].mode, g_weapons[WEP_DSG].mode, g_weapons[WEP_ES18].mode,
          activePcToggleVk(), g_notifyStyle);
 
     ULONGLONG lastApplyMs = 0;
