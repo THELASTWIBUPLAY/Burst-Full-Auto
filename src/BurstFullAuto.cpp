@@ -44,6 +44,7 @@ constexpr size_t kOffsetParentDataFlagsByte0 = 0x348;    // WeaponFlags (_0x2772
 constexpr uintptr_t kRvaWeaponFireBurst    = 0x010AA2F0u; // WeaponFireBurst_1410AA2F0 (Xbox 1.0.2.1)
 constexpr uintptr_t kRvaBuildShotEventFlags = 0x010AAC60u; // BuildShotEventFlags_1410AAC60 (Xbox 1.0.2.1)
 constexpr uintptr_t kRvaGetEffectiveBurst  = 0x001EA7B0u; // GetEffectiveBurst_1401EA7B0 (Xbox 1.0.2.1)
+constexpr uintptr_t kRvaResolveTimingEntry = 0x004EAF00u; // ResolveTimingEntry_1404EAF00 (Xbox 1.0.2.1)
 constexpr uintptr_t kRvaControlGraphCond   = 0x050AA210u; // Func_1450AA2F0 (Xbox 1.0.2.1)
 constexpr uintptr_t kRvaCWeaponPoolLookup  = 0x050AA6C0u; // CWeaponPool_Lookup_1450AA6C0 (Xbox 1.0.2.1)
 constexpr uintptr_t kRvaCWeaponSetup       = 0x012E0F50u; // CWeaponSetup_1412E0F50 (Xbox 1.0.2.1)
@@ -86,6 +87,39 @@ enum WeaponIndex : int {
     kWeaponCount = 3
 };
 
+struct RpmPreset {
+    const char* name;
+    int rpmLabel;
+    float delaySec; // <= 0 uses stock timing
+};
+
+constexpr RpmPreset kWeaponRpmPresets[] = {
+    { "Stock ROF", 900,  -1.0f   },
+    { "600 RPM",   600,  0.1000f },
+    { "750 RPM",   750,  0.0800f },
+    { "900 RPM",   900,  0.0667f },
+    { "1000 RPM",  1000, 0.0600f },
+    { "1200 RPM",  1200, 0.0500f },
+};
+constexpr int kWeaponRpmPresetCount = static_cast<int>(sizeof(kWeaponRpmPresets) / sizeof(kWeaponRpmPresets[0]));
+
+constexpr RpmPreset kEs18RpmPresets[] = {
+    { "Stock ROF", 1200, -1.0f   },
+    { "375 RPM",   375,  0.1600f },
+    { "450 RPM",   450,  0.1333f },
+    { "600 RPM",   600,  0.1000f },
+    { "750 RPM",   750,  0.0800f },
+    { "900 RPM",   900,  0.0667f },
+    { "1000 RPM",  1000, 0.0600f },
+    { "1200 RPM",  1200, 0.0500f },
+};
+constexpr int kEs18RpmPresetCount = static_cast<int>(sizeof(kEs18RpmPresets) / sizeof(kEs18RpmPresets[0]));
+
+constexpr const char* kStandardRpmOptions =
+    "Stock ROF\n600 RPM\n750 RPM\n900 RPM\n1000 RPM\n1200 RPM";
+constexpr const char* kEs18RpmOptions =
+    "Stock ROF\n375 RPM\n450 RPM\n600 RPM\n750 RPM\n900 RPM\n1000 RPM\n1200 RPM";
+
 struct WeaponConfig {
     uint32_t specHash;
     uint32_t timingsHash;
@@ -100,6 +134,10 @@ struct WeaponConfig {
     const char* iniModeKey;
     const char* iniRpmPresetKey;
     const char* iniDelayKey;
+    const char* rpmMenuLabel;
+    const char* rpmMenuOptions;
+    const RpmPreset* rpmPresets;
+    int rpmPresetCount;
 };
 
 constexpr WeaponConfig kWeaponConfigs[kWeaponCount] = {
@@ -116,7 +154,11 @@ constexpr WeaponConfig kWeaponConfigs[kWeaponCount] = {
         "Assault Rifle",
         "HeathenMode",
         "HeathenRpmPreset",
-        "HeathenCustomShotDelaySec"
+        "HeathenCustomShotDelaySec",
+        "Heathen Full-Auto ROF",
+        kStandardRpmOptions,
+        kWeaponRpmPresets,
+        kWeaponRpmPresetCount
     },
     {
         kHashSpecDsg,
@@ -131,7 +173,11 @@ constexpr WeaponConfig kWeaponConfigs[kWeaponCount] = {
         "Submachine Gun",
         "DsgMode",
         "DsgRpmPreset",
-        "DsgCustomShotDelaySec"
+        "DsgCustomShotDelaySec",
+        "DSG Full-Auto ROF",
+        kStandardRpmOptions,
+        kWeaponRpmPresets,
+        kWeaponRpmPresetCount
     },
     {
         kHashSpecEs18,
@@ -140,31 +186,19 @@ constexpr WeaponConfig kWeaponConfigs[kWeaponCount] = {
         false,
         false,
         3u,
-        375,
+        1200,
         "Girardi ES18",
         "Girardi ES18",
         "Machine Pistol",
         "Es18Mode",
-        nullptr,
-        nullptr
+        "Es18RpmPreset",
+        "Es18CustomShotDelaySec",
+        "ES18 Full-Auto ROF",
+        kEs18RpmOptions,
+        kEs18RpmPresets,
+        kEs18RpmPresetCount
     }
 };
-
-struct RpmPreset {
-    const char* name;
-    int rpmLabel;
-    float delaySec; // <= 0 uses stock timing
-};
-
-constexpr RpmPreset kWeaponRpmPresets[] = {
-    { "Stock ROF", 900,  -1.0f   },
-    { "600 RPM",   600,  0.1000f },
-    { "750 RPM",   750,  0.0800f },
-    { "900 RPM",   900,  0.0667f },
-    { "1000 RPM",  1000, 0.0600f },
-    { "1200 RPM",  1200, 0.0500f },
-};
-constexpr int kWeaponRpmPresetCount = static_cast<int>(sizeof(kWeaponRpmPresets) / sizeof(kWeaponRpmPresets[0]));
 
 // Controller bitmasks in VhPad (normalized by ViceHook across Xbox XInput & PS DualSense/DS4)
 constexpr WORD kPadBtnLeftThumb  = 0x0040u;  // LS / PS L3
@@ -308,22 +342,39 @@ bool g_patternsFailedLogged = false;
 
 using FnWeaponFireBurst = void (__fastcall*)(void* weapon, void* fireCtx);
 using FnGetEffectiveBurst = uint32_t (__fastcall*)(uint32_t specBurst, void* parentInfo);
+using FnResolveTimingEntry = void* (__fastcall*)(void* cg, void* node, void* timingValue);
 using FnControlGraphCond = uint8_t (__fastcall*)(void* ctx, void* fromNode, void* toNode);
 using FnCWeaponPoolLookup = void* (__fastcall*)(uint32_t handle);
 using FnCWeaponSetup = void (__fastcall*)(void* cweapon);
 using FnBuildShotEventFlags = void (__fastcall*)(void* shotEvent, void* cweapon, void* weaponInfo);
 
+struct TimingEntryRaw {
+    uint32_t hash = 0;
+    float delaySec = 0.0f;
+    float blendSec = 0.0f;
+    float valC = 0.0f;
+    uint64_t val10 = 0;
+};
+static_assert(sizeof(TimingEntryRaw) == 0x18, "TimingEntryRaw must match 24-byte TimingEntry");
+
 int g_fireBurstHookId = 0;
+int g_resolveTimingHookId = 0;
 int g_cgCondHookId = 0;
 int g_cwSetupHookId = 0;
 int g_buildFlagsHookId = 0;
 
 FnWeaponFireBurst g_origWeaponFireBurst = nullptr;
 FnGetEffectiveBurst g_fnGetEffectiveBurst = nullptr;
+FnResolveTimingEntry g_origResolveTimingEntry = nullptr;
 FnControlGraphCond g_origControlGraphCond = nullptr;
 FnCWeaponPoolLookup g_fnCWeaponPoolLookup = nullptr;
 FnCWeaponSetup g_origCWeaponSetup = nullptr;
 FnBuildShotEventFlags g_origBuildShotEventFlags = nullptr;
+
+SRWLOCK g_es18TimingLock = SRWLOCK_INIT;
+TimingEntryRaw* g_es18TimingEntry = nullptr;
+void* g_es18TimingOrigPtr = nullptr;
+float g_lastLoggedEs18Delay = -1.0f;
 
 bool g_loggedFireShot[kWeaponCount]{};
 bool g_loggedEs18Setup = false;
@@ -452,7 +503,7 @@ void loadIni() {
             wchar_t rpmKeyW[64] = {};
             std::swprintf(rpmKeyW, 64, L"%hs", kWeaponConfigs[i].iniRpmPresetKey);
             int preset = static_cast<int>(GetPrivateProfileIntW(L"BurstFullAuto", rpmKeyW, 0, g_iniPath));
-            if (preset < 0 || preset >= kWeaponRpmPresetCount) preset = 0;
+            if (preset < 0 || preset >= kWeaponConfigs[i].rpmPresetCount) preset = 0;
             g_weapons[i].rpmPreset = preset;
         }
         if (kWeaponConfigs[i].iniDelayKey) {
@@ -850,34 +901,39 @@ bool applyWeaponMode(int idx, int heldIdx, bool logAction) {
     return ok;
 }
 
-float desiredWeaponDelaySec(int idx) {
+float desiredCustomDelaySec(int idx) {
+    if (idx < 0 || idx >= kWeaponCount) return 0.0f;
     const WeaponRuntimeState& st = g_weapons[idx];
-    if (!st.timing.valid) return 0.0f;
-
+    const WeaponConfig& cfg = kWeaponConfigs[idx];
     if (st.mode != MODE_FULL_AUTO) {
-        return st.timing.origDelaySec;
+        return 0.0f;
     }
     if (st.customDelaySec >= 0.01f && st.customDelaySec <= 5.0f) {
         return st.customDelaySec;
     }
-    if (st.rpmPreset > 0 && st.rpmPreset < kWeaponRpmPresetCount) {
-        const float d = kWeaponRpmPresets[st.rpmPreset].delaySec;
+    if (st.rpmPreset > 0 && cfg.rpmPresets && st.rpmPreset < cfg.rpmPresetCount) {
+        const float d = cfg.rpmPresets[st.rpmPreset].delaySec;
         if (d >= 0.01f) return d;
     }
-    return st.timing.origDelaySec;
+    return 0.0f;
+}
+
+float desiredWeaponDelaySec(int idx) {
+    const WeaponRuntimeState& st = g_weapons[idx];
+    if (!st.timing.valid) return 0.0f;
+
+    const float custom = desiredCustomDelaySec(idx);
+    return (custom >= 0.01f) ? custom : st.timing.origDelaySec;
 }
 
 int displayWeaponRpm(int idx) {
     const WeaponRuntimeState& st = g_weapons[idx];
     const WeaponConfig& cfg = kWeaponConfigs[idx];
-    if (cfg.timingsShared || cfg.timingsHash == 0u) {
-        return 0;
-    }
     if (st.customDelaySec >= 0.01f && st.customDelaySec <= 5.0f) {
         return static_cast<int>(60.0f / st.customDelaySec + 0.5f);
     }
-    if (st.rpmPreset > 0 && st.rpmPreset < kWeaponRpmPresetCount) {
-        return kWeaponRpmPresets[st.rpmPreset].rpmLabel;
+    if (st.rpmPreset > 0 && cfg.rpmPresets && st.rpmPreset < cfg.rpmPresetCount) {
+        return cfg.rpmPresets[st.rpmPreset].rpmLabel;
     }
     if (st.timing.valid && st.timing.origDelaySec > 0.005f) {
         return static_cast<int>(60.0f / st.timing.origDelaySec + 0.5f);
@@ -889,7 +945,7 @@ void applyWeaponTiming(int idx, int /*heldIdx*/, bool logAction) {
     WeaponRuntimeState& st = g_weapons[idx];
     const WeaponConfig& cfg = kWeaponConfigs[idx];
     if (cfg.timingsShared || cfg.timingsHash == 0u) {
-        // ES18 shares 0xFB1CB0EC with other pistols and runs its native Full-Auto pistol cadence.
+        // ES18 shares 0xFB1CB0EC with other pistols; per-weapon ROF overrides run in hookResolveTimingEntry.
         return;
     }
 
@@ -1323,22 +1379,30 @@ void onChoiceWeaponMode(int /*page*/, int /*item*/, int value, void* ctx) {
 
 void onChoiceWeaponRpm(int /*page*/, int /*item*/, int value, void* ctx) {
     const int idx = static_cast<int>(reinterpret_cast<intptr_t>(ctx));
-    if (idx < 0 || idx >= kWeaponCount || kWeaponConfigs[idx].timingsShared ||
-        value < 0 || value >= kWeaponRpmPresetCount) {
+    if (idx < 0 || idx >= kWeaponCount) {
+        return;
+    }
+    const WeaponConfig& cfg = kWeaponConfigs[idx];
+    if (!cfg.rpmPresets || value < 0 || value >= cfg.rpmPresetCount) {
         return;
     }
 
     g_weapons[idx].rpmPreset = value;
     g_weapons[idx].customDelaySec = 0.0f;
+    if (idx == WEP_ES18) {
+        g_lastLoggedEs18Delay = -1.0f;
+        g_loggedFireShot[WEP_ES18] = false;
+    }
     saveIni();
 
     const Ped me = PLAYER::PLAYER_PED_ID();
     const int heldIdx = getHeldTargetWeaponIndex(me);
     applyAll(heldIdx, true);
+    logf("[BurstFullAuto] %s Full-Auto ROF -> %s", cfg.name, cfg.rpmPresets[value].name);
     if (g_notify) {
         char msg[128];
         std::snprintf(msg, sizeof(msg), "%s Full-Auto ROF: %s",
-                      kWeaponConfigs[idx].shortName, kWeaponRpmPresets[value].name);
+                      cfg.shortName, cfg.rpmPresets[value].name);
         showNotification(msg);
     }
 }
@@ -1447,19 +1511,14 @@ void setupMenu() {
         g_weapons[i].menuItem = menuItemAdd(g_menuPage, &item);
     }
 
-    const char* rpmOptions = "Stock ROF\n600 RPM\n750 RPM\n900 RPM\n1000 RPM\n1200 RPM";
-    const char* rpmLabels[kWeaponCount] = {
-        "Heathen Full-Auto ROF",
-        "DSG Full-Auto ROF",
-        nullptr
-    };
     for (int i = 0; i < kWeaponCount; ++i) {
-        if (kWeaponConfigs[i].timingsShared || !rpmLabels[i]) continue;
+        const WeaponConfig& cfg = kWeaponConfigs[i];
+        if (!cfg.rpmPresets || !cfg.rpmMenuLabel || !cfg.rpmMenuOptions) continue;
         VhMenuItem rpmItem{};
         rpmItem.size = sizeof(VhMenuItem);
         rpmItem.kind = VH_ITEM_CHOICE;
-        rpmItem.label = rpmLabels[i];
-        rpmItem.options = rpmOptions;
+        rpmItem.label = cfg.rpmMenuLabel;
+        rpmItem.options = cfg.rpmMenuOptions;
         rpmItem.value = g_weapons[i].rpmPreset;
         rpmItem.callback = onChoiceWeaponRpm;
         rpmItem.ctx = reinterpret_cast<void*>(static_cast<intptr_t>(i));
@@ -1581,6 +1640,79 @@ void __fastcall hookWeaponFireBurst(void* weapon, void* fireCtx) {
         g_origWeaponFireBurst(weapon, fireCtx);
     }
     preventLogfTailCall();
+}
+
+void* __fastcall hookResolveTimingEntry(void* cg, void* node, void* timingValue) {
+    void* orig = g_origResolveTimingEntry ? g_origResolveTimingEntry(cg, node, timingValue) : nullptr;
+    if (!orig || !cg || !node || !g_fnCWeaponPoolLookup) {
+        return orig;
+    }
+
+    const float customDelay = desiredCustomDelaySec(WEP_ES18);
+    if (customDelay < 0.01f) {
+        return orig;
+    }
+
+    uint32_t edgeKey = 0;
+    if (!memRead(node, &edgeKey, sizeof(edgeKey)) || edgeKey != kTimingKeyShotDelay) {
+        return orig;
+    }
+
+    uint32_t wepHandle = 0;
+    if (!memRead(reinterpret_cast<const uint8_t*>(cg) + 4, &wepHandle, sizeof(wepHandle))) {
+        return orig;
+    }
+    void* cweapon = g_fnCWeaponPoolLookup(wepHandle);
+    if (!cweapon) {
+        return orig;
+    }
+
+    void* liveSpec = nullptr;
+    uint32_t liveHash = 0;
+    if (!memRead(reinterpret_cast<const uint8_t*>(cweapon) + 0x28, &liveSpec, sizeof(liveSpec)) ||
+        !liveSpec ||
+        !memRead(reinterpret_cast<const uint8_t*>(liveSpec) + kOffsetNameHash, &liveHash, sizeof(liveHash)) ||
+        liveHash != kHashSpecEs18) {
+        return orig;
+    }
+
+    TimingEntryRaw copy{};
+    if (!memRead(orig, &copy, sizeof(copy))) {
+        return orig;
+    }
+
+    bool shouldLog = false;
+    const float origDelayForLog = copy.delaySec;
+    const uint32_t entryHashForLog = copy.hash;
+
+    AcquireSRWLockExclusive(&g_es18TimingLock);
+    if (!g_es18TimingEntry) {
+        g_es18TimingEntry = reinterpret_cast<TimingEntryRaw*>(
+            HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(TimingEntryRaw)));
+    }
+    TimingEntryRaw* outEntry = g_es18TimingEntry;
+    if (outEntry) {
+        if (g_es18TimingOrigPtr != orig) {
+            copy.delaySec = customDelay;
+            *outEntry = copy;
+            g_es18TimingOrigPtr = orig;
+        } else if (std::fabs(outEntry->delaySec - customDelay) >= 0.0001f) {
+            outEntry->delaySec = customDelay;
+        }
+        if (std::fabs(g_lastLoggedEs18Delay - customDelay) >= 0.0001f) {
+            g_lastLoggedEs18Delay = customDelay;
+            shouldLog = true;
+        }
+    }
+    ReleaseSRWLockExclusive(&g_es18TimingLock);
+
+    if (shouldLog) {
+        logf("[BurstFullAuto] Girardi ES18 timing override (%p, 0x%08X): %.4fs -> %.4fs (~%d RPM)",
+             orig, entryHashForLog, origDelayForLog, customDelay,
+             static_cast<int>(60.0f / customDelay + 0.5f));
+    }
+    preventLogfTailCall();
+    return outEntry ? outEntry : orig;
 }
 
 uint8_t __fastcall hookControlGraphCond(void* ctx, void* fromNode, void* toNode) {
@@ -1744,6 +1876,26 @@ void installFireBurstHook() {
     } else {
         logf("[BurstFullAuto] BuildShotEventFlags hook skipped (id=%d at %p)", buildId, base + kRvaBuildShotEventFlags);
     }
+
+    static const uint8_t kExpectedResolveTimingPrologue[19] = {
+        0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54,
+        0x56, 0x57, 0x55, 0x53, 0x48, 0x81, 0xEC, 0x38, 0x01, 0x00, 0x00
+    };
+    void* origResolveTiming = nullptr;
+    const int resolveTimingId = hookInstall(g_module, base + kRvaResolveTimingEntry,
+                                          reinterpret_cast<void*>(&hookResolveTimingEntry),
+                                          &origResolveTiming,
+                                          kExpectedResolveTimingPrologue,
+                                          sizeof(kExpectedResolveTimingPrologue));
+    if (resolveTimingId > 0 && origResolveTiming) {
+        g_resolveTimingHookId = resolveTimingId;
+        g_origResolveTimingEntry = reinterpret_cast<FnResolveTimingEntry>(origResolveTiming);
+        logf("[BurstFullAuto] Installed ResolveTimingEntry hook id=%d at %p",
+             resolveTimingId, base + kRvaResolveTimingEntry);
+    } else {
+        logf("[BurstFullAuto] ResolveTimingEntry hook skipped (id=%d at %p)",
+             resolveTimingId, base + kRvaResolveTimingEntry);
+    }
 }
 
 void restoreBlock(const StructBlockState& block) {
@@ -1759,6 +1911,11 @@ void restoreBlock(const StructBlockState& block) {
 }
 
 void onUnload() {
+    if (g_resolveTimingHookId > 0) {
+        hookRemove(g_resolveTimingHookId);
+        g_resolveTimingHookId = 0;
+        g_origResolveTimingEntry = nullptr;
+    }
     if (g_buildFlagsHookId > 0) {
         hookRemove(g_buildFlagsHookId);
         g_buildFlagsHookId = 0;
